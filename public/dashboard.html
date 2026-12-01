@@ -774,7 +774,7 @@ function renderEquivalence() {
   const pairs = (report.pairs || []).filter((pair) => pair.verdict !== 'inconclusive').slice(0, 24).map((pair) => `
     <div class="eq-pair">
       <div class="eq-model">${esc(pair.a)} <span class="faint">↔</span> ${esc(pair.b)}
-        <div class="faint small">${pair.sameModelName ? '同名' : '异名'} · ${pair.sameProvider ? '同供应商' : '跨供应商'} · ${pair.protocolCompatible ? '协议同族' : '协议不同'} · ${pair.sourceA}/${pair.sourceB}${pair.sameLabel ? ' · 同标签' : ''}${pair.tokenizerDistance != null ? ' · tokΔ ' + pair.tokenizerDistance : ''}</div>
+        <div class="faint small">${pair.sameModelName ? '同名' : '异名'} · ${pair.sameProvider ? '同供应商' : '跨供应商'} · ${pair.protocolCompatible ? '协议同族' : '协议不同'} · ${pair.sourceA}/${pair.sourceB}${pair.sameLabel ? ' · 同标签' : ''}${pair.tokenizerDistance != null ? ' · tokΔ ' + pair.tokenizerDistance : ''}${pair.tokenizerComparable === false ? ' · 密度不可比（语言构成不同）' : ''}</div>
         <div class="eq-bar"><i style="width:${Math.min(100, Math.round((pair.distance || 0) / (methods.differentThreshold || 1) * 100))}%"></i></div>
       </div>
       <div><span class="verdict ${eqTone(pair.verdict)}">${esc(eqLabel(pair.verdict))}</span><div class="eq-distance">${pair.distance == null ? '—' : pair.distance}</div></div>
@@ -945,7 +945,7 @@ async function runSimilarity() {
         <div class="faint small">transport family：${esc(protocol.left && protocol.left.transportFamilyId || '—')} · variant：${esc(protocol.left && protocol.left.transportVariantId || '—')} · same family=${protocol.sameFamily} · same variant=${protocol.sameVariant}</div>
         <div class="faint small">同类协议只说明传输形态一致，不能显示为模型相同。</div>
       </div>
-      <div class="eq-section"><h3>证据</h3>${(best.comparison && best.comparison.contributions || []).slice(0, 5).map((item) => `<div class="faint small">${esc(item.key)} z=${item.z} · 权重 ${item.weight}</div>`).join('') || '<div class="empty">无可比特征</div>'}</div>
+      <div class="eq-section"><h3>证据</h3>${(best.comparison && best.comparison.contributions || []).slice(0, 5).map((item) => `<div class="faint small">${esc(item.key)}${item.stratified ? ' · 分语言层 ' + esc((item.strata || []).map((stratum) => stratum.id).join('/')) : ''} z=${item.z} · 权重 ${item.weight}</div>`).join('') || '<div class="empty">无可比特征</div>'}</div>
       <div class="faint small">质量代理只反映行为偏移，不代表语义质量或模型身份；没有固定重复探针时不会输出 MoE 专家结论。</div>
     `;
     if (tone === 'bad') $('official-result').classList.add('is-bad'); else $('official-result').classList.remove('is-bad');
