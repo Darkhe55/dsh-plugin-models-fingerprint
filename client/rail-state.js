@@ -35,6 +35,49 @@
       }
     }
 
+    /**
+     * The topmost y a card may occupy. `clipTop` is the chat scroller's top,
+     * `chromeBottom` the bottom of a pinned session header or menu bar, and
+     * `flowTop` only contributes while it is positive: a scrolled flow reports
+     * a negative top and must not drag the lane upward.
+     */
+    function railSafeTop({ clipTop = 0, chromeBottom = 0, flowTop = 0 } = {}) {
+      const clip = Number(clipTop)
+      const chrome = Number(chromeBottom)
+      const flow = Number(flowTop)
+      return Math.max(
+        0,
+        Number.isFinite(clip) ? clip : 0,
+        Number.isFinite(chrome) ? chrome : 0,
+        Number.isFinite(flow) && flow > 0 ? flow : 0,
+      )
+    }
+
+    /**
+     * Normalize a measured rectangle for an animation source. A card measured
+     * outside the lane is either a freshly mounted card still at its
+     * `translate3d(0,-9999px,0)` fallback, or one the previous frame left above
+     * the clip; animating from it would sweep the card across the top chrome.
+     * Return null so the caller starts from the lane target instead.
+     */
+    function railLaneRect(rect, { top = 0, bottom = Infinity, slack = 8 } = {}) {
+      if (!rect) return null
+      const rectTop = Number(rect.top)
+      const rectBottom = Number(rect.bottom)
+      if (!Number.isFinite(rectTop) || !Number.isFinite(rectBottom)) return null
+      const laneTop = Number.isFinite(Number(top)) ? Number(top) : 0
+      const laneBottom = Number.isFinite(Number(bottom)) ? Number(bottom) : Infinity
+      const allowance = Number.isFinite(Number(slack)) ? Math.max(0, Number(slack)) : 8
+      if (rectBottom < laneTop - allowance) return null
+      if (rectTop > laneBottom + allowance) return null
+      return {
+        top: Math.max(rectTop, laneTop),
+        bottom: Math.min(rectBottom, laneBottom),
+        width: Number.isFinite(Number(rect.width)) ? Number(rect.width) : 0,
+        height: Math.max(0, Number(rect.height) || 0),
+      }
+    }
+
     function railTurnNumber(value) {
       const number = Number(value)
       return Number.isFinite(number) ? number : null

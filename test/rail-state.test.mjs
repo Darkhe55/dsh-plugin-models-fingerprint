@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 
 async function loadRailState() {
   const source = await fs.readFile(new URL('../client/rail-state.js', import.meta.url), 'utf8')
-  return new Function(source + '\nreturn { railVisibility, railHidden, railCardPointerEvents, railLayerChrome, deriveRailTargets, validateRailTargets, layoutMiddleCards, chooseRailMapping, railJumpDetected, RailSnapshotTracker }')()
+  return new Function(source + '\nreturn { railVisibility, railHidden, railCardPointerEvents, railLayerChrome, railSafeTop, railLaneRect, deriveRailTargets, validateRailTargets, layoutMiddleCards, chooseRailMapping, railJumpDetected, RailSnapshotTracker }')()
 }
 
 const turn = (turn, id = 's:turn:' + turn) => ({ id, turn, verdictLabel: 'test' })
@@ -148,4 +148,30 @@ test('jump detection and stable-snapshot timeout are bounded but not permanent',
   const later = tracker.observe('b', 600)
   assert.equal(later.timedOut, true)
   assert.equal(later.stable, true)
+})
+
+test('the card lane starts below the scroller and any pinned top chrome', async () => {
+  const { railSafeTop } = await loadRailState()
+  assert.equal(railSafeTop({}), 0)
+  assert.equal(railSafeTop({ clipTop: 60 }), 60)
+  assert.equal(railSafeTop({ clipTop: 0, chromeBottom: 48 }), 48, 'an overlay header wins over a scroller that starts at the viewport top')
+  assert.equal(railSafeTop({ clipTop: 60, chromeBottom: 48 }), 60)
+  assert.equal(railSafeTop({ clipTop: 60, chromeBottom: 90 }), 90)
+  assert.equal(railSafeTop({ clipTop: 60, flowTop: 64 }), 64)
+  assert.equal(railSafeTop({ clipTop: 60, flowTop: -200 }), 60, 'a scrolled flow reports a negative top')
+  assert.equal(railSafeTop({ clipTop: -5 }), 0)
+})
+
+test('a rectangle outside the lane is rejected instead of used as an animation source', async () => {
+  const { railLaneRect } = await loadRailState()
+  assert.equal(railLaneRect(null), null)
+  assert.equal(railLaneRect({ top: -9999, bottom: -9941, width: 176, height: 58 }), null, 'the mount fallback -9999 must never animate across the header')
+  assert.equal(railLaneRect({ top: 400, bottom: 458, width: 176, height: 58 }, { top: 60, bottom: 200 }), null)
+  assert.deepEqual(
+    railLaneRect({ top: 70, bottom: 128, width: 176, height: 58 }, { top: 60, bottom: 500 }),
+    { top: 70, bottom: 128, width: 176, height: 58 },
+  )
+  const clamped = railLaneRect({ top: 40, bottom: 98, width: 176, height: 58 }, { top: 60, bottom: 500 })
+  assert.equal(clamped.top, 60, 'a partially clipped source is clamped to the lane top')
+  assert.equal(railLaneRect({ top: 10, bottom: 30, width: 176 }, { top: 60, bottom: 90 }), null, 'a source fully above the lane is rejected')
 })

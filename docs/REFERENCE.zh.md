@@ -453,7 +453,8 @@ content-type: application/json
 4. 只读取当前帧的 anchor rect，不跨帧保存节点；
 5. 右侧侧边栏展开或中栏画布打开时，通过 `ctx.sidebarRight.isExpanded()` / `[data-sidebar-right-open]` / `.dshcv-root` 状态自动隐藏轨道卡片，收起后恢复；隐藏不只是改 `opacity`，同时关闭命中测试（根节点在淡出结束后 `visibility: hidden`，卡片、占位卡与状态胶囊立即 `pointer-events: none`），否则透明卡片会继续吞掉画布或侧栏对应位置的点击；不会销毁卡片状态，也不会与右侧面板争抢空间；
 6. 消息列宽度或水平位置变化时，统一通过轨道根节点 CSS 变量 `--mf-rail-right` 更新水平锚点，大小卡片和占位卡同时生效；ResizeObserver 监听 flow、父列和 document，另有 300ms 布局兜底探测，避免只有 React 重新渲染时才移动；
-7. compact 锚点使用实际 56px 卡片宽度，不再保留 full 卡片 176px 的空白带，避免小卡片与侧栏/消息边界之间始终空出一大段距离。
+7. compact 锚点使用实际 56px 卡片宽度，不再保留 full 卡片 176px 的空白带，避免小卡片与侧栏/消息边界之间始终空出一大段距离；
+8. 卡片安全区：车道顶端取「滚动容器 top、固定页头/菜单栏 bottom、正的 flow top」三者最大值；固定页头优先按 `header` / `[role="banner"]` / `[data-slot*="header"]` 探测，探测不到时用 `elementFromPoint` 只接受 fixed/sticky/absolute 祖先，避免把普通消息行当成页头。创建、重排（FLIP）、退出动画的源矩形必须落在车道内：新建卡片仍停在 `-9999px` 回退位置、或上一帧留在裁剪区外的旧矩形都会被丢弃并回退到车道内目标，否则卡片会从顶部菜单栏上方扫入；容器 `clipPath` 在 clip 状态同步前也使用几何值，旧版注入 widget 使用同一套页头安全区。
 
 ---
 

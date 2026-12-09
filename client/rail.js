@@ -523,9 +523,11 @@
           if (!node || exiting.current.has(id)) return
           const turn = renderTurnsRef.current.find((item) => item.id === id) || (previous && previous.turn)
           if (!turn) return
-          const rect = rects.get(id) || (node.getBoundingClientRect ? node.getBoundingClientRect() : null)
+          const measured = rects.get(id) || (node.getBoundingClientRect ? node.getBoundingClientRect() : null)
+          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+          const rect = railLaneRect(measured, { top: laneTop, bottom: Number(geometry.current.clipBottom) || window.innerHeight })
           const width = node.offsetWidth || (geometry.current.compact ? 56 : 176)
-          const fromTop = rect && Number.isFinite(rect.top) ? rect.top : previous.top
+          const fromTop = rect && Number.isFinite(rect.top) ? rect.top : Math.max(previous.top, laneTop)
           const fromScale = rect && width ? Math.max(0.5, Math.min(1.2, rect.width / width)) : previous.scale
           const fromTransform = 'translate3d(0,' + fromTop + 'px,0) scale(' + fromScale + ')'
           const ejectDistance = Math.max(64, (geometry.current.compact ? 24 : 58) * 1.2)
@@ -562,11 +564,18 @@
         const applyTargets = (targets, snapshot) => {
           const previous = committed.current
           committed.current = targets
+          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+          const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
           const rects = new Map()
           for (const [id, node] of cardRefs.current) {
             if (!node || node.isConnected === false) continue
-            const rect = node.getBoundingClientRect()
-            if (rect && rect.height) rects.set(id, rect)
+            const raw = node.getBoundingClientRect()
+            if (!raw || !raw.height) continue
+            // A card outside the lane is a fallback/stale position (a just
+            // mounted card still at -9999px, or one the previous frame left
+            // above the clip). Never treat it as the animation source.
+            const rect = railLaneRect(raw, { top: laneTop, bottom: laneBottom })
+            if (rect) rects.set(id, rect)
           }
           const validSnapshot = Boolean(snapshot && !snapshot.invalid && snapshot.rows && snapshot.rows.length)
           for (const id of targets.keys()) absent.current.delete(id)
@@ -610,7 +619,10 @@
             const changed = Boolean(prior && prior.visible && (Math.abs(prior.top - target.top) > 1 || prior.zone !== target.zone || Math.abs(prior.scale - targetScale) > 0.01))
             if (!prior || !prior.visible || prior.rendered === false) {
               const direction = scrollDirection.current >= 0 ? 1 : -1
-              const fromTop = rect ? rect.top : target.top + direction * 8
+              // Creation must never start above the lane: a mounted card that
+              // still holds its -9999px fallback would otherwise sweep across
+              // the session header before the clip catches up.
+              const fromTop = rect && Number.isFinite(rect.top) ? Math.max(rect.top, laneTop) : target.top + direction * 8
               setStyle(node, 'opacity', String(targetOpacity))
               try {
                 animator.enter(node, {
@@ -630,9 +642,15 @@
               const role = prior.zone !== target.zone
                 ? (target.zone === 'middle' ? 'pushing' : 'squeeze')
                 : 'pushed'
+              // Pass an explicit, lane-clamped source rect: animator.flip reads
+              // the live DOM rect when this is missing, which reintroduces the
+              // out-of-lane source it is meant to avoid.
+              const flipRect = rect
+                ? { top: Math.max(rect.top, laneTop), width: rect.width }
+                : { top: target.top, width: node.offsetWidth || (geometry.current.compact ? 56 : 176) }
               try {
                 animator.flip(node, {
-                  fromRect: rect,
+                  fromRect: flipRect,
                   fromOpacity: prior && Number.isFinite(prior.opacity) ? prior.opacity : targetOpacity,
                   toTop: target.top,
                   toScale: targetScale,
@@ -717,10 +735,15 @@
         const buildTargets = (snapshot) => {
           const layout = geometry.current
           const cardH = layout.compact ? 24 : 58
-          const topY = layout.clipTop + 8
-          const bottomY = layout.clipBottom - cardH - 4
-          const laneTop = layout.clipTop + 8
-          const laneBottom = layout.clipBottom - 8
+          // The lane never starts at the viewport top: layout.clipTop already
+          // includes the scroller top, the pinned chrome bottom and a positive
+          // flow top; guard against a stale/absent measurement as well.
+          const safeTop = Math.max(0, Number(layout.clipTop) || 0)
+          const safeBottom = Math.max(safeTop + cardH + 16, Number(layout.clipBottom) || window.innerHeight)
+          const topY = safeTop + 8
+          const bottomY = Math.max(topY, safeBottom - cardH - 4)
+          const laneTop = safeTop + 8
+          const laneBottom = Math.max(laneTop, safeBottom - 8)
           const items = visibleCardTurns(snapshot)
           const turnList = items.map((item) => item.turn)
           const derived = validateRailTargets(deriveRailTargets(snapshot, turnList, mapping.current, layout, zonesFromCommitted()))
@@ -1052,9 +1075,19 @@
       // applyTargets re-asserts pointer-events on every card; keep the hidden
       // state where a scheduled frame can see it.
       hiddenRef.current = hidden
-      const clipPath = clip.top > 0
-        ? 'inset(' + Math.round(clip.top) + 'px 0 0 0)'
+      const clipTop = clip.top > 0 ? clip.top : Math.max(0, Number(geometry.current.clipTop) || 0)
+      const clipPath = clipTop > 0
+        ? 'inset(' + Math.round(clipTop) + 'px 0 0 0)'
         : undefined
+      // The placeholder card is the third creation path; keep it inside the
+      // lane even when its stored anchor predates a layout change.
+      const placeholderTop = (() => {
+        const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+        const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
+        const top = Number(placeholderPosition.current.top)
+        if (!Number.isFinite(top)) return laneTop
+        return Math.min(Math.max(top, laneTop), Math.max(laneTop, laneBottom - 60))
+      })()
       const children = renderTurns.map((turn) => {
         const placeholder = turn.placeholder === true
         const color = placeholder ? 'var(--dsw-alias-label-tertiary, #667085)' : (railColors[turn.verdict] || railColors.first)
@@ -1159,7 +1192,7 @@
           color: 'var(--dsw-alias-label-tertiary, #667085)',
           fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
           lineHeight: 1.35,
-          transform: 'translate3d(0,' + placeholderPosition.current.top + 'px,0)',
+          transform: 'translate3d(0,' + placeholderTop + 'px,0)',
           opacity: placeholderPosition.current.visible ? 1 : 0,
           transformOrigin: 'right center',
           transition: 'opacity 150ms ease, transform 100ms linear',
@@ -1176,12 +1209,16 @@
             h('div', { key: 'body', style: { marginTop: 2, fontSize: 11, color: 'var(--dsw-alias-label-tertiary, #667085)' } }, '尚未匹配到本轮模型数据'),
           ]))
       if (!turns.length || !flowReady) {
+        // Bottom-anchored: cap it to the lane so a very short viewport cannot
+        // push the pill up into the header.
+        const statusBottom = Math.max(8, Math.min(96,
+          ((Number(geometry.current.clipBottom) || window.innerHeight) - clipTop) - 64))
         children.push(h('div', {
           key: 'status',
           style: {
             position: 'absolute',
             left: Math.max(8, geometry.current.left || 8),
-            bottom: 96,
+            bottom: statusBottom,
             pointerEvents: railCardPointerEvents({ hidden, visible: true }),
             cursor: 'pointer',
             padding: '5px 9px',

@@ -410,6 +410,23 @@
     return railLayer
   }
 
+  function topChromeBottom(flowRect) {
+    var bottom = 0
+    try {
+      var limit = Math.min(window.innerHeight * 0.25, 160)
+      var nodes = document.querySelectorAll('header, [role="banner"], [data-slot*="header"], [data-slot*="titlebar"], [data-slot*="topbar"]')
+      for (var i = 0; i < nodes.length; i += 1) {
+        var box = nodes[i].getBoundingClientRect()
+        if (!box || box.height < 8 || box.width < 120) continue
+        if (box.top > 8) continue
+        if (box.bottom > limit) continue
+        if (box.right <= flowRect.left + 2 || box.left >= flowRect.right - 2) continue
+        if (bottom < box.bottom) bottom = box.bottom
+      }
+    } catch (error) { /* chrome detection is optional */ }
+    return bottom
+  }
+
   function scheduleRail() {
     if (window.__dshModelFingerprintNativeRail) return
     if (railFrame) return
@@ -479,6 +496,10 @@
     }
     var flowRect = flow.getBoundingClientRect()
     if (flowRect.width < 120) return
+    // The fallback layer is outside the native rail, so it needs its own top
+    // chrome guard: never place a card under a pinned header/menu bar.
+    var safeTop = Math.max(0, topChromeBottom(flowRect))
+    layer.style.clipPath = safeTop > 0 ? 'inset(' + Math.round(safeTop) + 'px 0 0 0)' : ''
     var sidebarRight = 0
     var sidebarNodes = document.querySelectorAll('aside, nav, [data-slot*="sidebar"], [class*="sidebar"]')
     for (var s = 0; s < sidebarNodes.length; s += 1) {
@@ -511,11 +532,11 @@
       entries.push({ turn: turn, top: top, bottom: bottom })
     }
     entries.sort(function (a, b) { return a.top - b.top })
-    var lastBottom = 8
+    var lastBottom = safeTop + 8
     for (var k = 0; k < entries.length; k += 1) {
       var entry = entries[k]
       var tone = railTone(entry.turn.verdict)
-      var cardTop = Math.max(entry.top, lastBottom + 4, 8)
+      var cardTop = Math.max(entry.top, lastBottom + 4, safeTop + 8)
       if (cardTop > window.innerHeight - 38) continue
       lastBottom = cardTop + 45
       if (compact) {

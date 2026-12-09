@@ -373,6 +373,49 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * The topmost y a card may occupy. `clipTop` is the chat scroller's top,
+     * `chromeBottom` the bottom of a pinned session header or menu bar, and
+     * `flowTop` only contributes while it is positive: a scrolled flow reports
+     * a negative top and must not drag the lane upward.
+     */
+    function railSafeTop({ clipTop = 0, chromeBottom = 0, flowTop = 0 } = {}) {
+      const clip = Number(clipTop)
+      const chrome = Number(chromeBottom)
+      const flow = Number(flowTop)
+      return Math.max(
+        0,
+        Number.isFinite(clip) ? clip : 0,
+        Number.isFinite(chrome) ? chrome : 0,
+        Number.isFinite(flow) && flow > 0 ? flow : 0,
+      )
+    }
+
+    /**
+     * Normalize a measured rectangle for an animation source. A card measured
+     * outside the lane is either a freshly mounted card still at its
+     * `translate3d(0,-9999px,0)` fallback, or one the previous frame left above
+     * the clip; animating from it would sweep the card across the top chrome.
+     * Return null so the caller starts from the lane target instead.
+     */
+    function railLaneRect(rect, { top = 0, bottom = Infinity, slack = 8 } = {}) {
+      if (!rect) return null
+      const rectTop = Number(rect.top)
+      const rectBottom = Number(rect.bottom)
+      if (!Number.isFinite(rectTop) || !Number.isFinite(rectBottom)) return null
+      const laneTop = Number.isFinite(Number(top)) ? Number(top) : 0
+      const laneBottom = Number.isFinite(Number(bottom)) ? Number(bottom) : Infinity
+      const allowance = Number.isFinite(Number(slack)) ? Math.max(0, Number(slack)) : 8
+      if (rectBottom < laneTop - allowance) return null
+      if (rectTop > laneBottom + allowance) return null
+      return {
+        top: Math.max(rectTop, laneTop),
+        bottom: Math.min(rectBottom, laneBottom),
+        width: Number.isFinite(Number(rect.width)) ? Number(rect.width) : 0,
+        height: Math.max(0, Number(rect.height) || 0),
+      }
+    }
+
     function railTurnNumber(value) {
       const number = Number(value)
       return Number.isFinite(number) ? number : null
@@ -865,6 +908,53 @@ window.__ModuleLoader__.load({
      * rail. The official registry only wakes this adapter; it never substitutes
      * for a current-frame DOM measurement.
      */
+    /**
+     * Bottom of pinned top chrome (session header, menu bar). An overlay
+     * header sits outside the chat scroller, so its height is not part of the
+     * scroller's own top; without this measure a card lane that falls back to
+     * viewport top (or a scroller that starts at 0) would sit under the header.
+     */
+    function topChromeBottom(flowRect) {
+      let bottom = 0
+      let limit = 160
+      try {
+        limit = Math.min(window.innerHeight * 0.25, 160)
+        const nodes = document.querySelectorAll('header, [role="banner"], [data-slot*="header"], [data-slot*="titlebar"], [data-slot*="topbar"]')
+        for (const node of nodes) {
+          const box = node.getBoundingClientRect()
+          if (!box || box.height < 8 || box.width < 120) continue
+          if (box.top > 8) continue
+          if (box.bottom > limit) continue
+          if (box.right <= flowRect.left + 2 || box.left >= flowRect.right - 2) continue
+          if (bottom < box.bottom) bottom = box.bottom
+        }
+        if (!bottom && typeof document.elementFromPoint === 'function') {
+          // Unlabelled chrome fallback: probe the flow column's top band and
+          // only accept pinned (fixed/sticky/absolute) ancestors, so a normal
+          // message row at the top is never mistaken for a header.
+          const x = Math.min(window.innerWidth - 1, Math.max(1, flowRect.left + Math.max(1, flowRect.width) / 2))
+          for (const y of [2, 10, 18, 26, 34, 42, 50]) {
+            const hit = document.elementFromPoint(x, y)
+            if (!hit || hit === document.body || hit === document.documentElement) continue
+            let cursor = hit
+            while (cursor && cursor !== document.body) {
+              const style = window.getComputedStyle(cursor)
+              const box = cursor.getBoundingClientRect()
+              if (/(fixed|sticky|absolute)/.test(style.position)
+                && box.width >= 120 && box.height >= 8
+                && box.top <= 8 && box.bottom <= limit) {
+                if (bottom < box.bottom) bottom = box.bottom
+                break
+              }
+              cursor = cursor.parentElement
+            }
+            if (bottom) break
+          }
+        }
+      } catch { /* chrome detection is optional */ }
+      return bottom
+    }
+
     class VisibleTurnAdapter {
       constructor({ registry = officialTurnRegistry, onDirty } = {}) {
         this.registry = registry
@@ -945,8 +1035,15 @@ window.__ModuleLoader__.load({
           clipTop = Math.max(0, flowRect.top)
           clipBottom = Math.min(window.innerHeight, flowRect.bottom)
         }
+        // A pinned header/menu bar can overlap a scroller that starts at the
+        // viewport top; the lane and the clip must start below it.
+        const chromeBottom = topChromeBottom(flowRect)
+        clipTop = railSafeTop({ clipTop, chromeBottom, flowTop: flowRect.top })
         if (clipBottom - clipTop < 120) {
-          clipTop = 0
+          clipBottom = Math.max(clipBottom, Math.min(window.innerHeight, clipTop + 160))
+        }
+        if (clipBottom - clipTop < 120) {
+          clipTop = Math.max(0, chromeBottom)
           clipBottom = window.innerHeight
         }
         let composerTop = null
@@ -976,6 +1073,7 @@ window.__ModuleLoader__.load({
           anchorRight,
           clipTop,
           clipBottom,
+          chromeBottom,
           composerTop,
           scrollContainer,
           compact,
@@ -1119,7 +1217,7 @@ window.__ModuleLoader__.load({
     let railDebug = { flow: false, flowTurns: 0, turns: 0, cards: 0, reason: 'init' }
     let lastFetchError = null
     let commandError = null
-    const CLIENT_BUILD = '2026-11-27-1'
+    const CLIENT_BUILD = '2026-12-09-1'
     try { railOn = window.localStorage.getItem('dsh.mf.rail') === '1' } catch { /* private mode */ }
     window.__dshModelFingerprintRailState = { on: railOn, sessionId: railSessionId }
     window.__dshModelFingerprintPanelOpen = open
@@ -1933,9 +2031,11 @@ window.__ModuleLoader__.load({
           if (!node || exiting.current.has(id)) return
           const turn = renderTurnsRef.current.find((item) => item.id === id) || (previous && previous.turn)
           if (!turn) return
-          const rect = rects.get(id) || (node.getBoundingClientRect ? node.getBoundingClientRect() : null)
+          const measured = rects.get(id) || (node.getBoundingClientRect ? node.getBoundingClientRect() : null)
+          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+          const rect = railLaneRect(measured, { top: laneTop, bottom: Number(geometry.current.clipBottom) || window.innerHeight })
           const width = node.offsetWidth || (geometry.current.compact ? 56 : 176)
-          const fromTop = rect && Number.isFinite(rect.top) ? rect.top : previous.top
+          const fromTop = rect && Number.isFinite(rect.top) ? rect.top : Math.max(previous.top, laneTop)
           const fromScale = rect && width ? Math.max(0.5, Math.min(1.2, rect.width / width)) : previous.scale
           const fromTransform = 'translate3d(0,' + fromTop + 'px,0) scale(' + fromScale + ')'
           const ejectDistance = Math.max(64, (geometry.current.compact ? 24 : 58) * 1.2)
@@ -1972,11 +2072,18 @@ window.__ModuleLoader__.load({
         const applyTargets = (targets, snapshot) => {
           const previous = committed.current
           committed.current = targets
+          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+          const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
           const rects = new Map()
           for (const [id, node] of cardRefs.current) {
             if (!node || node.isConnected === false) continue
-            const rect = node.getBoundingClientRect()
-            if (rect && rect.height) rects.set(id, rect)
+            const raw = node.getBoundingClientRect()
+            if (!raw || !raw.height) continue
+            // A card outside the lane is a fallback/stale position (a just
+            // mounted card still at -9999px, or one the previous frame left
+            // above the clip). Never treat it as the animation source.
+            const rect = railLaneRect(raw, { top: laneTop, bottom: laneBottom })
+            if (rect) rects.set(id, rect)
           }
           const validSnapshot = Boolean(snapshot && !snapshot.invalid && snapshot.rows && snapshot.rows.length)
           for (const id of targets.keys()) absent.current.delete(id)
@@ -2020,7 +2127,10 @@ window.__ModuleLoader__.load({
             const changed = Boolean(prior && prior.visible && (Math.abs(prior.top - target.top) > 1 || prior.zone !== target.zone || Math.abs(prior.scale - targetScale) > 0.01))
             if (!prior || !prior.visible || prior.rendered === false) {
               const direction = scrollDirection.current >= 0 ? 1 : -1
-              const fromTop = rect ? rect.top : target.top + direction * 8
+              // Creation must never start above the lane: a mounted card that
+              // still holds its -9999px fallback would otherwise sweep across
+              // the session header before the clip catches up.
+              const fromTop = rect && Number.isFinite(rect.top) ? Math.max(rect.top, laneTop) : target.top + direction * 8
               setStyle(node, 'opacity', String(targetOpacity))
               try {
                 animator.enter(node, {
@@ -2040,9 +2150,15 @@ window.__ModuleLoader__.load({
               const role = prior.zone !== target.zone
                 ? (target.zone === 'middle' ? 'pushing' : 'squeeze')
                 : 'pushed'
+              // Pass an explicit, lane-clamped source rect: animator.flip reads
+              // the live DOM rect when this is missing, which reintroduces the
+              // out-of-lane source it is meant to avoid.
+              const flipRect = rect
+                ? { top: Math.max(rect.top, laneTop), width: rect.width }
+                : { top: target.top, width: node.offsetWidth || (geometry.current.compact ? 56 : 176) }
               try {
                 animator.flip(node, {
-                  fromRect: rect,
+                  fromRect: flipRect,
                   fromOpacity: prior && Number.isFinite(prior.opacity) ? prior.opacity : targetOpacity,
                   toTop: target.top,
                   toScale: targetScale,
@@ -2127,10 +2243,15 @@ window.__ModuleLoader__.load({
         const buildTargets = (snapshot) => {
           const layout = geometry.current
           const cardH = layout.compact ? 24 : 58
-          const topY = layout.clipTop + 8
-          const bottomY = layout.clipBottom - cardH - 4
-          const laneTop = layout.clipTop + 8
-          const laneBottom = layout.clipBottom - 8
+          // The lane never starts at the viewport top: layout.clipTop already
+          // includes the scroller top, the pinned chrome bottom and a positive
+          // flow top; guard against a stale/absent measurement as well.
+          const safeTop = Math.max(0, Number(layout.clipTop) || 0)
+          const safeBottom = Math.max(safeTop + cardH + 16, Number(layout.clipBottom) || window.innerHeight)
+          const topY = safeTop + 8
+          const bottomY = Math.max(topY, safeBottom - cardH - 4)
+          const laneTop = safeTop + 8
+          const laneBottom = Math.max(laneTop, safeBottom - 8)
           const items = visibleCardTurns(snapshot)
           const turnList = items.map((item) => item.turn)
           const derived = validateRailTargets(deriveRailTargets(snapshot, turnList, mapping.current, layout, zonesFromCommitted()))
@@ -2462,9 +2583,19 @@ window.__ModuleLoader__.load({
       // applyTargets re-asserts pointer-events on every card; keep the hidden
       // state where a scheduled frame can see it.
       hiddenRef.current = hidden
-      const clipPath = clip.top > 0
-        ? 'inset(' + Math.round(clip.top) + 'px 0 0 0)'
+      const clipTop = clip.top > 0 ? clip.top : Math.max(0, Number(geometry.current.clipTop) || 0)
+      const clipPath = clipTop > 0
+        ? 'inset(' + Math.round(clipTop) + 'px 0 0 0)'
         : undefined
+      // The placeholder card is the third creation path; keep it inside the
+      // lane even when its stored anchor predates a layout change.
+      const placeholderTop = (() => {
+        const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
+        const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
+        const top = Number(placeholderPosition.current.top)
+        if (!Number.isFinite(top)) return laneTop
+        return Math.min(Math.max(top, laneTop), Math.max(laneTop, laneBottom - 60))
+      })()
       const children = renderTurns.map((turn) => {
         const placeholder = turn.placeholder === true
         const color = placeholder ? 'var(--dsw-alias-label-tertiary, #667085)' : (railColors[turn.verdict] || railColors.first)
@@ -2569,7 +2700,7 @@ window.__ModuleLoader__.load({
           color: 'var(--dsw-alias-label-tertiary, #667085)',
           fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
           lineHeight: 1.35,
-          transform: 'translate3d(0,' + placeholderPosition.current.top + 'px,0)',
+          transform: 'translate3d(0,' + placeholderTop + 'px,0)',
           opacity: placeholderPosition.current.visible ? 1 : 0,
           transformOrigin: 'right center',
           transition: 'opacity 150ms ease, transform 100ms linear',
@@ -2586,12 +2717,16 @@ window.__ModuleLoader__.load({
             h('div', { key: 'body', style: { marginTop: 2, fontSize: 11, color: 'var(--dsw-alias-label-tertiary, #667085)' } }, '尚未匹配到本轮模型数据'),
           ]))
       if (!turns.length || !flowReady) {
+        // Bottom-anchored: cap it to the lane so a very short viewport cannot
+        // push the pill up into the header.
+        const statusBottom = Math.max(8, Math.min(96,
+          ((Number(geometry.current.clipBottom) || window.innerHeight) - clipTop) - 64))
         children.push(h('div', {
           key: 'status',
           style: {
             position: 'absolute',
             left: Math.max(8, geometry.current.left || 8),
-            bottom: 96,
+            bottom: statusBottom,
             pointerEvents: railCardPointerEvents({ hidden, visible: true }),
             cursor: 'pointer',
             padding: '5px 9px',

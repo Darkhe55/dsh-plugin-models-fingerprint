@@ -6,6 +6,53 @@
      * rail. The official registry only wakes this adapter; it never substitutes
      * for a current-frame DOM measurement.
      */
+    /**
+     * Bottom of pinned top chrome (session header, menu bar). An overlay
+     * header sits outside the chat scroller, so its height is not part of the
+     * scroller's own top; without this measure a card lane that falls back to
+     * viewport top (or a scroller that starts at 0) would sit under the header.
+     */
+    function topChromeBottom(flowRect) {
+      let bottom = 0
+      let limit = 160
+      try {
+        limit = Math.min(window.innerHeight * 0.25, 160)
+        const nodes = document.querySelectorAll('header, [role="banner"], [data-slot*="header"], [data-slot*="titlebar"], [data-slot*="topbar"]')
+        for (const node of nodes) {
+          const box = node.getBoundingClientRect()
+          if (!box || box.height < 8 || box.width < 120) continue
+          if (box.top > 8) continue
+          if (box.bottom > limit) continue
+          if (box.right <= flowRect.left + 2 || box.left >= flowRect.right - 2) continue
+          if (bottom < box.bottom) bottom = box.bottom
+        }
+        if (!bottom && typeof document.elementFromPoint === 'function') {
+          // Unlabelled chrome fallback: probe the flow column's top band and
+          // only accept pinned (fixed/sticky/absolute) ancestors, so a normal
+          // message row at the top is never mistaken for a header.
+          const x = Math.min(window.innerWidth - 1, Math.max(1, flowRect.left + Math.max(1, flowRect.width) / 2))
+          for (const y of [2, 10, 18, 26, 34, 42, 50]) {
+            const hit = document.elementFromPoint(x, y)
+            if (!hit || hit === document.body || hit === document.documentElement) continue
+            let cursor = hit
+            while (cursor && cursor !== document.body) {
+              const style = window.getComputedStyle(cursor)
+              const box = cursor.getBoundingClientRect()
+              if (/(fixed|sticky|absolute)/.test(style.position)
+                && box.width >= 120 && box.height >= 8
+                && box.top <= 8 && box.bottom <= limit) {
+                if (bottom < box.bottom) bottom = box.bottom
+                break
+              }
+              cursor = cursor.parentElement
+            }
+            if (bottom) break
+          }
+        }
+      } catch { /* chrome detection is optional */ }
+      return bottom
+    }
+
     class VisibleTurnAdapter {
       constructor({ registry = officialTurnRegistry, onDirty } = {}) {
         this.registry = registry
@@ -86,8 +133,15 @@
           clipTop = Math.max(0, flowRect.top)
           clipBottom = Math.min(window.innerHeight, flowRect.bottom)
         }
+        // A pinned header/menu bar can overlap a scroller that starts at the
+        // viewport top; the lane and the clip must start below it.
+        const chromeBottom = topChromeBottom(flowRect)
+        clipTop = railSafeTop({ clipTop, chromeBottom, flowTop: flowRect.top })
         if (clipBottom - clipTop < 120) {
-          clipTop = 0
+          clipBottom = Math.max(clipBottom, Math.min(window.innerHeight, clipTop + 160))
+        }
+        if (clipBottom - clipTop < 120) {
+          clipTop = Math.max(0, chromeBottom)
           clipBottom = window.innerHeight
         }
         let composerTop = null
@@ -117,6 +171,7 @@
           anchorRight,
           clipTop,
           clipBottom,
+          chromeBottom,
           composerTop,
           scrollContainer,
           compact,
