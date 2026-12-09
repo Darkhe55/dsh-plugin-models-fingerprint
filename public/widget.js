@@ -499,7 +499,15 @@
     // The fallback layer is outside the native rail, so it needs its own top
     // chrome guard: never place a card under a pinned header/menu bar.
     var safeTop = Math.max(0, topChromeBottom(flowRect))
-    layer.style.clipPath = safeTop > 0 ? 'inset(' + Math.round(safeTop) + 'px 0 0 0)' : ''
+    var safeBottom = window.innerHeight
+    var seat = document.querySelector('[data-composer-seat]')
+    if (seat) {
+      var seatBox = seat.getBoundingClientRect()
+      if (seatBox.height > 20) safeBottom = Math.min(safeBottom, Math.max(safeTop + 8, seatBox.top - 8))
+    }
+    layer.style.clipPath = (safeTop > 0 || safeBottom < window.innerHeight)
+      ? 'inset(' + Math.round(safeTop) + 'px 0 ' + Math.max(0, Math.round(window.innerHeight - safeBottom)) + 'px 0)'
+      : ''
     var sidebarRight = 0
     var sidebarNodes = document.querySelectorAll('aside, nav, [data-slot*="sidebar"], [class*="sidebar"]')
     for (var s = 0; s < sidebarNodes.length; s += 1) {
@@ -538,6 +546,7 @@
       var tone = railTone(entry.turn.verdict)
       var cardTop = Math.max(entry.top, lastBottom + 4, safeTop + 8)
       if (cardTop > window.innerHeight - 38) continue
+      if (cardTop + 45 > safeBottom) continue
       lastBottom = cardTop + 45
       if (compact) {
         var pill = el('div', 'mf-rail-compact', 'FP-' + String(entry.turn.primaryShort || '').slice(0, 4))

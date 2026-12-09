@@ -524,8 +524,13 @@
           const turn = renderTurnsRef.current.find((item) => item.id === id) || (previous && previous.turn)
           if (!turn) return
           const measured = rects.get(id) || (node.getBoundingClientRect ? node.getBoundingClientRect() : null)
-          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
-          const rect = railLaneRect(measured, { top: laneTop, bottom: Number(geometry.current.clipBottom) || window.innerHeight })
+          const lane = railLane({
+            clipTop: geometry.current.clipTop,
+            clipBottom: geometry.current.clipBottom,
+            viewportHeight: window.innerHeight,
+          })
+          const laneTop = lane.top
+          const rect = railLaneRect(measured, { top: lane.top, bottom: lane.bottom })
           const width = node.offsetWidth || (geometry.current.compact ? 56 : 176)
           const fromTop = rect && Number.isFinite(rect.top) ? rect.top : Math.max(previous.top, laneTop)
           const fromScale = rect && width ? Math.max(0.5, Math.min(1.2, rect.width / width)) : previous.scale
@@ -564,8 +569,13 @@
         const applyTargets = (targets, snapshot) => {
           const previous = committed.current
           committed.current = targets
-          const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
-          const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
+          const lane = railLane({
+            clipTop: geometry.current.clipTop,
+            clipBottom: geometry.current.clipBottom,
+            viewportHeight: window.innerHeight,
+          })
+          const laneTop = lane.top
+          const laneBottom = Math.max(laneTop, lane.bottom)
           const rects = new Map()
           for (const [id, node] of cardRefs.current) {
             if (!node || node.isConnected === false) continue
@@ -735,11 +745,17 @@
         const buildTargets = (snapshot) => {
           const layout = geometry.current
           const cardH = layout.compact ? 24 : 58
-          // The lane never starts at the viewport top: layout.clipTop already
-          // includes the scroller top, the pinned chrome bottom and a positive
-          // flow top; guard against a stale/absent measurement as well.
-          const safeTop = Math.max(0, Number(layout.clipTop) || 0)
-          const safeBottom = Math.max(safeTop + cardH + 16, Number(layout.clipBottom) || window.innerHeight)
+          // Never extend past the scroller/composer bottom: the old minimum
+          // lane height pushed the bottom card over the input box.
+          const lane = railLane({
+            clipTop: layout.clipTop,
+            clipBottom: layout.clipBottom,
+            viewportHeight: window.innerHeight,
+            cardHeight: cardH,
+          })
+          const safeTop = lane.top
+          const safeBottom = lane.bottom
+          const canPlace = lane.fits
           const topY = safeTop + 8
           const bottomY = Math.max(topY, safeBottom - cardH - 4)
           const laneTop = safeTop + 8
@@ -747,8 +763,8 @@
           const items = visibleCardTurns(snapshot)
           const turnList = items.map((item) => item.turn)
           const derived = validateRailTargets(deriveRailTargets(snapshot, turnList, mapping.current, layout, zonesFromCommitted()))
-          const middleTop = derived.top ? topY + cardH + 6 : laneTop
-          const middleBottom = derived.bottom ? bottomY - 6 : laneBottom
+          const middleTop = derived.top && canPlace ? topY + cardH + 6 : laneTop
+          const middleBottom = derived.bottom && canPlace ? bottomY - 6 : laneBottom
           const middleItems = derived.middle.map((entry) => {
             const hasAnchor = entry.hasAnchor && Number.isFinite(entry.anchorTop) && Number.isFinite(entry.anchorBottom)
             const anchorTop = hasAnchor ? entry.anchorTop : entry.top
@@ -778,10 +794,10 @@
               rangeBottom: item.hasAnchor && !item.turn.placeholder ? item.anchorBottom : undefined,
             })
           }
-          if (derived.top) {
+          if (derived.top && canPlace) {
             targets.set(derived.top.turn.id, { top: Math.round(topY), zone: 'top', turn: derived.top.turn })
           }
-          if (derived.bottom) {
+          if (derived.bottom && canPlace) {
             targets.set(derived.bottom.turn.id, { top: Math.round(bottomY), zone: 'bottom', turn: derived.bottom.turn })
           }
           return { targets, collapsedIds: middleLayout.collapsedIds }
@@ -1075,18 +1091,23 @@
       // applyTargets re-asserts pointer-events on every card; keep the hidden
       // state where a scheduled frame can see it.
       hiddenRef.current = hidden
-      const clipTop = clip.top > 0 ? clip.top : Math.max(0, Number(geometry.current.clipTop) || 0)
-      const clipPath = clipTop > 0
-        ? 'inset(' + Math.round(clipTop) + 'px 0 0 0)'
+      const lane = railLane({
+        clipTop: clip.top > 0 ? clip.top : Number(geometry.current.clipTop),
+        clipBottom: clip.bottom > 0 ? clip.bottom : Number(geometry.current.clipBottom),
+        viewportHeight: window.innerHeight,
+      })
+      // Clip both edges: the top guard keeps cards under the menu bar and the
+      // bottom guard keeps them out of the composer even if a stale target or
+      // an animation source is still below it.
+      const clipPath = (lane.top > 0 || lane.bottom < window.innerHeight)
+        ? 'inset(' + Math.round(lane.top) + 'px 0 ' + Math.max(0, Math.round(window.innerHeight - lane.bottom)) + 'px 0)'
         : undefined
       // The placeholder card is the third creation path; keep it inside the
       // lane even when its stored anchor predates a layout change.
       const placeholderTop = (() => {
-        const laneTop = Math.max(0, Number(geometry.current.clipTop) || 0)
-        const laneBottom = Math.max(laneTop, Number(geometry.current.clipBottom) || window.innerHeight)
         const top = Number(placeholderPosition.current.top)
-        if (!Number.isFinite(top)) return laneTop
-        return Math.min(Math.max(top, laneTop), Math.max(laneTop, laneBottom - 60))
+        if (!Number.isFinite(top)) return lane.top
+        return Math.min(Math.max(top, lane.top), Math.max(lane.top, lane.bottom - 60))
       })()
       const children = renderTurns.map((turn) => {
         const placeholder = turn.placeholder === true
@@ -1209,10 +1230,9 @@
             h('div', { key: 'body', style: { marginTop: 2, fontSize: 11, color: 'var(--dsw-alias-label-tertiary, #667085)' } }, '尚未匹配到本轮模型数据'),
           ]))
       if (!turns.length || !flowReady) {
-        // Bottom-anchored: cap it to the lane so a very short viewport cannot
-        // push the pill up into the header.
-        const statusBottom = Math.max(8, Math.min(96,
-          ((Number(geometry.current.clipBottom) || window.innerHeight) - clipTop) - 64))
+        // Bottom-anchored: place it just above the lane bottom (the composer),
+        // so a short viewport cannot push the pill into the header or the input.
+        const statusBottom = Math.max(8, window.innerHeight - lane.bottom + 8)
         children.push(h('div', {
           key: 'status',
           style: {

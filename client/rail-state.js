@@ -54,6 +54,31 @@
     }
 
     /**
+     * Effective card lane as viewport coordinates. `clipBottom` is the chat
+     * scroller bottom already capped at the composer seat, so the lane must
+     * never extend past it: a bottom card that does would cover the input box.
+     * `fits` is false when the lane is shorter than one card, in which case the
+     * caller must not place boundary cards.
+     */
+    function railLane({ clipTop = 0, clipBottom = 0, viewportHeight = 0, cardHeight = 0 } = {}) {
+      const viewport = Number.isFinite(Number(viewportHeight)) && Number(viewportHeight) > 0
+        ? Number(viewportHeight)
+        : Infinity
+      const top = Math.max(0, Number(clipTop) || 0)
+      const bottomCandidate = Number.isFinite(Number(clipBottom)) && Number(clipBottom) > 0
+        ? Number(clipBottom)
+        : viewport
+      const bottom = Math.max(top, Math.min(bottomCandidate, viewport))
+      const room = Math.max(0, bottom - top)
+      return {
+        top,
+        bottom,
+        room,
+        fits: room >= Math.max(0, Number(cardHeight) || 0) + 8,
+      }
+    }
+
+    /**
      * Normalize a measured rectangle for an animation source. A card measured
      * outside the lane is either a freshly mounted card still at its
      * `translate3d(0,-9999px,0)` fallback, or one the previous frame left above

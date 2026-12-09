@@ -148,11 +148,15 @@
         const composerSeat = document.querySelector('[data-composer-seat]')
         if (composerSeat) {
           const box = composerSeat.getBoundingClientRect()
-          if (box.height > 20 && box.top > clipTop + 60) {
+          // The seat is the hard bottom of the lane. The old `> clipTop + 60`
+          // guard could skip the clamp once the lane top moved, letting cards
+          // render over the input box.
+          if (box.height > 20) {
             composerTop = box.top
-            clipBottom = Math.min(clipBottom, box.top - 8)
+            clipBottom = Math.min(clipBottom, Math.max(clipTop, box.top - 8))
           }
         }
+        clipBottom = Math.max(clipTop, Math.min(clipBottom, window.innerHeight))
         const safeLeft = sidebarRight > 0 ? sidebarRight + 2 : Math.max(8, flowRect.left - 64)
         const gap = flowRect.left - sidebarRight
         const fullCardWidth = 176

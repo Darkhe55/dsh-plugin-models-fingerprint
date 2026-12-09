@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 
 async function loadRailState() {
   const source = await fs.readFile(new URL('../client/rail-state.js', import.meta.url), 'utf8')
-  return new Function(source + '\nreturn { railVisibility, railHidden, railCardPointerEvents, railLayerChrome, railSafeTop, railLaneRect, deriveRailTargets, validateRailTargets, layoutMiddleCards, chooseRailMapping, railJumpDetected, RailSnapshotTracker }')()
+  return new Function(source + '\nreturn { railVisibility, railHidden, railCardPointerEvents, railLayerChrome, railSafeTop, railLane, railLaneRect, deriveRailTargets, validateRailTargets, layoutMiddleCards, chooseRailMapping, railJumpDetected, RailSnapshotTracker }')()
 }
 
 const turn = (turn, id = 's:turn:' + turn) => ({ id, turn, verdictLabel: 'test' })
@@ -174,4 +174,28 @@ test('a rectangle outside the lane is rejected instead of used as an animation s
   const clamped = railLaneRect({ top: 40, bottom: 98, width: 176, height: 58 }, { top: 60, bottom: 500 })
   assert.equal(clamped.top, 60, 'a partially clipped source is clamped to the lane top')
   assert.equal(railLaneRect({ top: 10, bottom: 30, width: 176 }, { top: 60, bottom: 90 }), null, 'a source fully above the lane is rejected')
+})
+
+test('the lane never extends past the composer and reports when it cannot fit a card', async () => {
+  const { railLane } = await loadRailState()
+  assert.deepEqual(
+    railLane({ clipTop: 60, clipBottom: 592, viewportHeight: 700, cardHeight: 58 }),
+    { top: 60, bottom: 592, room: 532, fits: true },
+  )
+  // A bottom beyond the viewport is clamped, never expanded.
+  assert.equal(railLane({ clipTop: 60, clipBottom: 900, viewportHeight: 700, cardHeight: 58 }).bottom, 700)
+  // The old minimum-lane expansion must not reappear: a short lane stays short.
+  const tight = railLane({ clipTop: 60, clipBottom: 100, viewportHeight: 700, cardHeight: 58 })
+  assert.equal(tight.bottom, 100)
+  assert.equal(tight.fits, false)
+  // No measured bottom yet: the viewport is the only bound.
+  assert.deepEqual(
+    railLane({ clipTop: 0, clipBottom: 0, viewportHeight: 700, cardHeight: 58 }),
+    { top: 0, bottom: 700, room: 700, fits: true },
+  )
+  // A top below the bottom collapses to an empty lane.
+  assert.deepEqual(
+    railLane({ clipTop: 640, clipBottom: 600, viewportHeight: 700, cardHeight: 58 }),
+    { top: 640, bottom: 640, room: 0, fits: false },
+  )
 })
