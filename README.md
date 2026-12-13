@@ -75,7 +75,7 @@ Before a major upgrade, copy the state directory. Do not delete `state.json.zst`
 
 ## Compatibility
 
-- DSH `>=0.2.2-rc.1 <0.3.0`
+- DSH `>=0.2.2-rc.1 <0.4.0-0` (verified on `0.3.0-rc.1`)
 - Node.js 24 runtime used by current DSH desktop builds
 - Web client and local dashboard
 

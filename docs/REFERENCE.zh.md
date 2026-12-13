@@ -438,7 +438,7 @@ content-type: application/json
 
 ## 官方扩展点与轨道适配器
 
-当前运行版本为 DSH `0.2.2-rc.3`。可用的正式扩展点：
+当前验证版本为 DSH `0.3.0-rc.1`（`0.2.2-rc.x` 仍兼容）。可用的正式扩展点：
 
 - `conversation.chat.turnTail`：已完成轮次的 list Slot，owner 提供 `TurnLocation` 和 closing `seq`；
 - `conversation.chat.node`：按 Node kind 替换/扩展 Chat 行渲染，但不能直接装饰已存在的每个轮次；
@@ -486,24 +486,27 @@ content-type: application/json
 已在：
 
 ```text
-@deepseek-ai/dsh 0.2.2-rc.3
+@deepseek-ai/dsh 0.3.0-rc.1
+@deepseek-ai/dsh 0.2.2-rc.x
 Windows Desktop / Web
 ```
 
-验证：
+验证（`0.3.0-rc.1`）：
 
-- Host：`webServer`、`tools`、`sessions`、`llm`；
-- Client：`shell.overlay`、`conversation.composer.dock`；
-- `ctx.webServer.getOrigin()`；
-- 逐轮卡片、官方相似度面板、固定探针、查询 API。
+- Host：`webServer.register/tapIndex/getOrigin`、`tools.register`、`session/created|event|disposed`（`(session, event)` 签名不变）、`sessions`/`llm` 服务；
+- Session 日志：`session.vN.jsonl.zstd` 仍可增量扫描，`assistant/message` 的 `message/content/usage/stream` 结构与行为指标提取正常；
+- Client：`shell.overlay`、`conversation.chat.turnTail`、`conversation.composer.dock` 仍是 list slot；`ctx.slots.inject/register` 未变；`data-chat-turn`、`data-chat-flow-kind`、`data-chat-group-part`、`data-chat-node-key`、`data-conversation-scroll`、`data-composer-seat`、`data-sidebar-right-open` 仍在；React 19 下未使用被移除的 API；`__ModuleLoader__.load` 工厂格式未变；
+- 已知变化不影响本插件：list slot 的 `[data-slot-item]` 包裹（rail 是 fixed overlay，不依赖直接子元素）、`useTheme`/`responsive`/`document` 标准 prop（组件不读取 props）、tool registry roots（`ctx.tools.register(tool)` 仍受支持）。
 
-`0.2.2-rc.1` → `0.2.2-rc.3` 的升级指南中与本插件相关的是 macOS overlay 的窗口拖拽区域；Windows/Web 不受影响。
+`0.2.2-rc.1` → `0.3.0-rc.1` 的升级指南中与本插件相关的是 React 19、list slot DOM 根、`useTheme` 标准 prop 与 tool registry；均已核对，无需迁移代码。SQLite Session 存储（可选）不在文件扫描路径内，使用该存储时无法发现会话。
 
 `engines.dsh`：
 
 ```text
->=0.2.2-rc.1 <0.3.0
+>=0.2.2-rc.1 <0.4.0-0
 ```
+
+DSH 以 `includePrerelease: true` 匹配；`<0.3.0` 会接受 `0.3.0-rc.1` 却拒绝 `0.3.0` 与 `0.3.x`，因此上界改为 `<0.4.0-0`（排除 0.4.0 的预发布）。
 
 ---
 

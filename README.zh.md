@@ -75,7 +75,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-plugin-models-fingerprint"
 
 ## 兼容性
 
-- DSH `>=0.2.2-rc.1 <0.3.0`
+- DSH `>=0.2.2-rc.1 <0.4.0-0`（已在 `0.3.0-rc.1` 验证）
 - 当前 DSH 桌面版使用的 Node.js 24 运行时
 - Web 客户端和本地 dashboard
 
