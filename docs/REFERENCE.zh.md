@@ -594,14 +594,14 @@ git push --follow-tags
 或者手动指定标签：
 
 ```powershell
-npm version 0.2.3
+npm version 0.3.0
 git push --follow-tags
 ```
 
 `npm version` 会：
 
 - 更新 `package.json` 版本；
-- 创建 `v0.2.3` 提交和 tag；
+- 创建 `v0.3.0` 提交和 tag；
 - 推送 tag 后触发发布。
 
 如果只是普通代码提交：
