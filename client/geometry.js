@@ -4,20 +4,24 @@
        * user, tool, assistant-step and finalized rows; selecting all of them is
        * what produced several disconnected braces in the rail.
        */
-      static pickCanonicalRow(rows) {
+      /** The rows that can be the canonical reply, best pool first. */
+      static pickCanonicalPool(rows) {
         const usable = (rows || []).filter((row) => row && Number(row.height) > 0)
-        if (!usable.length) return null
+        if (!usable.length) return []
         const legacy = usable.filter((row) => row.kind === 'assistant' || row.kind === 'message')
+        if (legacy.length) return legacy
         const replies = usable.filter((row) => row.kind === 'assistant-step'
           && !row.insideProcess
           && row.groupPart !== 'reasoning')
+        if (replies.length) return replies
         const nonProcess = usable.filter((row) => row.kind === 'assistant-step' && !row.insideProcess)
+        if (nonProcess.length) return nonProcess
         const nonReasoning = usable.filter((row) => row.kind === 'assistant-step' && row.groupPart !== 'reasoning')
-        const assistants = usable.filter((row) => row.kind === 'assistant-step')
-        const pool = legacy.length ? legacy
-          : replies.length ? replies
-            : nonProcess.length ? nonProcess
-              : nonReasoning.length ? nonReasoning : assistants
+        if (nonReasoning.length) return nonReasoning
+        return usable.filter((row) => row.kind === 'assistant-step')
+      }
+      static pickCanonicalRow(rows) {
+        const pool = TurnGeometry.pickCanonicalPool(rows)
         if (!pool.length) return null
         return pool.slice().sort((left, right) => {
           const leftStep = Number.isFinite(Number(left.step)) ? Number(left.step) : -1
@@ -32,15 +36,48 @@
         const bottom = Math.min(Number(rect.bottom) || 0, Number(clipBottom) || 0)
         return bottom > top ? { top, bottom } : null
       }
-      static canonicalAnchor(rows, clipTop, clipBottom) {
-        const row = TurnGeometry.pickCanonicalRow(rows)
-        if (!row) return null
-        const range = TurnGeometry.visibleRange(row.rect, clipTop, clipBottom)
+      /**
+       * One continuous span for the reply the canonical row belongs to. The
+       * official Chat renders a reply as several `assistant-step` rows, and the
+       * bracket used to cover only the last one, so it never matched the answer
+       * it marks. The run stops at the first row outside the reply pool, so one
+       * turn never gets a bracket that jumps across a tool call or a reasoning
+       * block.
+       */
+      static replySpan(rows, clipTop, clipBottom) {
+        const usable = (rows || []).filter((row) => row && Number(row.height) > 0 && row.rect)
+        const pool = TurnGeometry.pickCanonicalPool(usable)
+        if (!pool.length) return null
+        const canonical = TurnGeometry.pickCanonicalRow(usable)
+        if (!canonical) return null
+        const inPool = new Set(pool)
+        const ordered = usable.slice().sort((left, right) => (Number(left.order) || 0) - (Number(right.order) || 0))
+        const at = ordered.indexOf(canonical)
+        if (at < 0) return null
+        let start = at
+        let end = at
+        while (start > 0 && inPool.has(ordered[start - 1])) start -= 1
+        while (end < ordered.length - 1 && inPool.has(ordered[end + 1])) end += 1
+        let top = Infinity
+        let bottom = -Infinity
+        for (let index = start; index <= end; index += 1) {
+          const rect = ordered[index].rect
+          const rectTop = Number(rect.top)
+          const rectBottom = Number(rect.bottom)
+          if (!Number.isFinite(rectTop) || !Number.isFinite(rectBottom)) continue
+          top = Math.min(top, rectTop)
+          bottom = Math.max(bottom, rectBottom)
+        }
+        if (!Number.isFinite(top) || !Number.isFinite(bottom)) return null
+        const range = TurnGeometry.visibleRange({ top, bottom }, clipTop, clipBottom)
         return {
-          row,
+          row: canonical,
           anchorTop: range ? range.top : null,
           anchorBottom: range ? range.bottom : null,
         }
+      }
+      static canonicalAnchor(rows, clipTop, clipBottom) {
+        return TurnGeometry.replySpan(rows, clipTop, clipBottom)
       }
       static anchorRight(flowRect, sidebarRight, safeLeft, cardWidth = 176) {
         const safe = Number.isFinite(safeLeft) ? safeLeft : (sidebarRight > 0 ? sidebarRight + 2 : Math.max(8, flowRect.left - 64))

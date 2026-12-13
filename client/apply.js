@@ -82,7 +82,7 @@
             for (const key of ['dshDesktopBoot', 'dshDesktop', '__DSH_TRANSPORT__', '__DSH_REMOTE_ACCESS__', '__DSH_BOOT__', 'dshPlatform']) {
               globalInfo[key] = describe(window[key])
             }
-            fetch(apiUrl('/model-fingerprint/api/client-debug'), {
+            mfFetch('/model-fingerprint/api/client-debug', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
@@ -101,7 +101,7 @@
         every(reportClientDebug, 5000)
         let commandId = 0
         const pullCommand = () => {
-          fetch(apiUrl('/model-fingerprint/api/client-command'), { cache: 'no-store' })
+          mfFetch('/model-fingerprint/api/client-command', { cache: 'no-store' })
             .then((response) => response.ok ? response.json() : null)
             .then((body) => {
               const command = body && body.command

@@ -496,6 +496,7 @@ Windows Desktop / Web
 - Host：`webServer.register/tapIndex/getOrigin`、`tools.register`、`session/created|event|disposed`（`(session, event)` 签名不变）、`sessions`/`llm` 服务；
 - Session 日志：`session.vN.jsonl.zstd` 仍可增量扫描，`assistant/message` 的 `message/content/usage/stream` 结构与行为指标提取正常；
 - Client：`shell.overlay`、`conversation.chat.turnTail`、`conversation.composer.dock` 仍是 list slot；`ctx.slots.inject/register` 未变；`data-chat-turn`、`data-chat-flow-kind`、`data-chat-group-part`、`data-chat-node-key`、`data-conversation-scroll`、`data-composer-seat`、`data-sidebar-right-open` 仍在；React 19 下未使用被移除的 API；`__ModuleLoader__.load` 工厂格式未变；
+- Desktop 传输：0.3 的页面来源是 `dsh-app://app`，请求经桌面 shell 转发到 Host 并注入私有 cookie；插件在非 http(s) 页面使用相对 URL（`mfFetch` 在 401/403/503/404 或网络错误时一次性回退到另一种寻址），避免绝对 `http://127.0.0.1` 调用因无 cookie 被 401 导致卡片一直加载；注入的 `widget.js` 也改为相对路径；
 - 已知变化不影响本插件：list slot 的 `[data-slot-item]` 包裹（rail 是 fixed overlay，不依赖直接子元素）、`useTheme`/`responsive`/`document` 标准 prop（组件不读取 props）、tool registry roots（`ctx.tools.register(tool)` 仍受支持）。
 
 `0.2.2-rc.1` → `0.3.0-rc.1` 的升级指南中与本插件相关的是 React 19、list slot DOM 根、`useTheme` 标准 prop 与 tool registry；均已核对，无需迁移代码。SQLite Session 存储（可选）不在文件扫描路径内，使用该存储时无法发现会话。

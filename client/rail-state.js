@@ -161,8 +161,18 @@
         if (entry.zone === 'top' && (!top || entry.bottom > top.bottom)) top = entry
         if (entry.zone === 'bottom' && (!bottom || entry.top < bottom.top)) bottom = entry
       }
+      // A turn that is still visible must never disappear because the
+      // hysteresis pinned it to a boundary zone: only one boundary card exists
+      // per edge, so every other pinned-but-visible candidate goes back to the
+      // middle instead of being dropped.
+      const overlaps = (entry) => entry.bottom > clipTop && entry.top < clipBottom
       const middle = candidates
-        .filter((entry) => entry.zone === 'middle' && entry !== top && entry !== bottom && entry.turn.id !== (top && top.turn.id) && entry.turn.id !== (bottom && bottom.turn.id))
+        .filter((entry) => entry !== top && entry !== bottom
+          && entry.turn.id !== (top && top.turn.id) && entry.turn.id !== (bottom && bottom.turn.id)
+          && (entry.zone === 'middle' || overlaps(entry)))
+        // A re-admitted candidate still carries its boundary zone; leaving it
+        // there makes validateRailTargets throw and drops the whole frame.
+        .map((entry) => entry.zone === 'middle' ? entry : { ...entry, zone: 'middle' })
         .sort((left, right) => left.top - right.top || railTurnNumber(left.turn.turn) - railTurnNumber(right.turn.turn))
       const ids = new Set()
       if (top) ids.add(top.turn.id)
@@ -239,6 +249,35 @@
         collapsed: list.length - selected.length,
         collapsedIds: list.filter((item) => !visible.has(item.id)).map((item) => item.id),
       }
+    }
+
+    /**
+     * The middle band is what is left after the top/bottom boundary cards take
+     * their fixed slots. Reserving both slots unconditionally left a short lane
+     * with zero capacity, so every visible turn was reported as collapsed and
+     * only the two boundary cards survived. A boundary card is a convenience
+     * for a turn that is already off screen; a visible turn is not. When the
+     * reservation would starve the middle, drop the reservation instead.
+     */
+    function railMiddleBand({ top, bottom, topSlot, bottomSlot, cardHeight, gap = 4, middleCount = 0, hasTop = false, hasBottom = false } = {}) {
+      const height = Math.max(1, Number(cardHeight) || 1)
+      const space = Math.max(0, Number(gap) || 0)
+      const capacity = (available) => Math.max(0, Math.floor((Math.max(0, available) + space) / (height + space)))
+      const make = (useTop, useBottom) => {
+        const bandTop = useTop ? Number(topSlot) : Number(top)
+        const bandBottom = useBottom ? Number(bottomSlot) : Number(bottom)
+        const available = Math.max(0, bandBottom - bandTop)
+        return { useTop, useBottom, top: bandTop, bottom: bandBottom, available, capacity: capacity(available) }
+      }
+      const full = make(hasTop, hasBottom)
+      if (!middleCount || full.capacity >= 1) return full
+      const fallbacks = []
+      if (hasTop && hasBottom) {
+        fallbacks.push(make(true, false))
+        fallbacks.push(make(false, true))
+      }
+      fallbacks.push(make(false, false))
+      return fallbacks.find((option) => option.capacity >= 1) || fallbacks[fallbacks.length - 1]
     }
 
     function validateRailTargets(targets) {

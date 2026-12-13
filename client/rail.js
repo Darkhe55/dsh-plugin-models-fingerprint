@@ -151,7 +151,7 @@
           let target = sessionId
           if (!target) {
             try {
-              const response = await fetch(apiUrl('/model-fingerprint/api/status?limit=1'), { cache: 'no-store', signal })
+              const response = await mfFetch('/model-fingerprint/api/status?limit=1', { cache: 'no-store', signal })
               if (response.ok) {
                 const status = await response.json()
                 if (cancelled || seq !== requestSeq) return
@@ -165,14 +165,14 @@
             let response = null
             let legacy = false
             try {
-              response = await fetch(apiUrl('/model-fingerprint/api/session-view?id=' + encodeURIComponent(target) + '&limit=200'), { cache: 'no-store', signal })
+              response = await mfFetch('/model-fingerprint/api/session-view?id=' + encodeURIComponent(target) + '&limit=200', { cache: 'no-store', signal })
             } catch (error) {
               if (cancelled || seq !== requestSeq) return
               response = null
             }
             if (!response || response.status === 404 || !response.ok) {
               legacy = true
-              response = await fetch(apiUrl('/model-fingerprint/api/session?id=' + encodeURIComponent(target) + '&limit=200'), { cache: 'no-store', signal })
+              response = await mfFetch('/model-fingerprint/api/session?id=' + encodeURIComponent(target) + '&limit=200', { cache: 'no-store', signal })
             }
             if (!response.ok) throw new Error('HTTP ' + response.status)
             const payload = await response.json()
@@ -231,7 +231,7 @@
           const revision = requestView.current.revision
           try {
             if (!target) return
-            const response = await fetch(apiUrl('/model-fingerprint/api/session-view?id=' + encodeURIComponent(target) + '&limit=200&before=' + encodeURIComponent(String(oldest.turn))), { cache: 'no-store' })
+            const response = await mfFetch('/model-fingerprint/api/session-view?id=' + encodeURIComponent(target) + '&limit=200&before=' + encodeURIComponent(String(oldest.turn)), { cache: 'no-store' })
             if (!response.ok) return
             const payload = await response.json()
             if (epoch !== requestView.current.epoch || String(target) !== String(requestView.current.sessionId)) return
@@ -295,6 +295,10 @@
         let rebuildPending = false
         let tick = null
         let disposed = false
+        // This used to be an undeclared assignment: it silently created a
+        // window global shared by every rail instance, and it throws outright
+        // if the host ever evaluates the bundle in strict mode.
+        let schedule = null
 
         tracker.current = new RailSnapshotTracker({ maxWaitMs: 600 })
         const beginJump = (reason) => {
@@ -302,6 +306,7 @@
           jump.current = { pending: true, generation: jump.current.generation + 1, at: performance.now(), reason, fromSignature }
           tracker.current.reset()
           animator.cancelAll(cardRefs.current.values())
+          flushExiting()
           turnQueue.invalidate()
           windowQueue.invalidate()
           noteRecoveryEvent()
@@ -335,7 +340,7 @@
           fetchTurn: (turn, context) => {
             const target = context && context.sessionId ? context.sessionId : (sessionId || railSessionId)
             if (!target) return null
-            return fetch(apiUrl('/model-fingerprint/api/turn-view?id=' + encodeURIComponent(target) + '&turn=' + encodeURIComponent(turn)), { cache: 'no-store' })
+            return mfFetch('/model-fingerprint/api/turn-view?id=' + encodeURIComponent(target) + '&turn=' + encodeURIComponent(turn), { cache: 'no-store' })
               .then((response) => response.ok ? response.json() : null)
               .then((payload) => payload ? { ...payload, requestedTurn: turn } : null)
           },
@@ -365,7 +370,7 @@
           fetchWindow: (values, context, signal) => {
             const target = context && context.sessionId ? context.sessionId : (sessionId || railSessionId)
             if (!target) return null
-            return fetch(apiUrl('/model-fingerprint/api/turn-window?id=' + encodeURIComponent(target) + '&turns=' + encodeURIComponent(values.join(','))), { cache: 'no-store', signal })
+            return mfFetch('/model-fingerprint/api/turn-window?id=' + encodeURIComponent(target) + '&turns=' + encodeURIComponent(values.join(',')), { cache: 'no-store', signal })
           },
           onResult: (payload) => {
             if (disposed) return
@@ -519,6 +524,29 @@
           window.requestAnimationFrame(() => schedule(false))
         }
 
+        /**
+         * Drop every exit record at once. A jump cancels in-flight ejects, and
+         * a cancelled exit used to stay in `exiting` forever: nothing removed
+         * it, so it kept a node, a visual entry and a slot in the render pool,
+         * and the next React render painted it back at its old position, on
+         * top of the new cards.
+         */
+        const flushExiting = () => {
+          for (const [id, token] of [...exiting.current]) {
+            if (token) token.done = true
+            const node = cardRefs.current.get(id)
+            if (node) {
+              setStyle(node, 'pointerEvents', 'none')
+              setStyle(node, 'opacity', '0')
+            }
+            exiting.current.delete(id)
+            visual.current.delete(id)
+            cardRefs.current.delete(id)
+            absent.current.delete(id)
+          }
+          if (!disposed) updateRenderPool(committed.current)
+        }
+
         const exitCard = (id, node, previous, rects) => {
           if (!node || exiting.current.has(id)) return
           const turn = renderTurnsRef.current.find((item) => item.id === id) || (previous && previous.turn)
@@ -543,13 +571,19 @@
           const toTransform = 'translate3d(0,' + toTop + 'px,0) scale(0.76)'
           setStyle(node, 'pointerEvents', 'none')
           node.__mfOpacity = 0
-          exiting.current.set(id, { turn, zone: previous.zone })
+          const token = { turn, zone: previous.zone, done: false }
+          exiting.current.set(id, token)
           const remove = () => {
-            if (disposed) return
+            if (token.done) return
+            token.done = true
+            // A card that came back already dropped this token before it was
+            // re-animated: never delete the fresh visual/ref state then.
+            if (exiting.current.get(id) !== token) return
             exiting.current.delete(id)
             visual.current.delete(id)
             cardRefs.current.delete(id)
             absent.current.delete(id)
+            if (disposed) return
             updateRenderPool(committed.current)
           }
           try {
@@ -763,8 +797,23 @@
           const items = visibleCardTurns(snapshot)
           const turnList = items.map((item) => item.turn)
           const derived = validateRailTargets(deriveRailTargets(snapshot, turnList, mapping.current, layout, zonesFromCommitted()))
-          const middleTop = derived.top && canPlace ? topY + cardH + 6 : laneTop
-          const middleBottom = derived.bottom && canPlace ? bottomY - 6 : laneBottom
+          // Boundary cards only keep their fixed slot while the middle band can
+          // still hold a visible turn. Reserving both slots on a short lane left
+          // zero capacity, so every visible turn collapsed and only the two
+          // boundary cards survived.
+          const band = railMiddleBand({
+            top: laneTop,
+            bottom: laneBottom,
+            topSlot: topY + cardH + 6,
+            bottomSlot: bottomY - 6,
+            cardHeight: cardH,
+            gap: 4,
+            middleCount: derived.middle.length,
+            hasTop: Boolean(derived.top),
+            hasBottom: Boolean(derived.bottom),
+          })
+          const middleTop = band.top
+          const middleBottom = band.bottom
           const middleItems = derived.middle.map((entry) => {
             const hasAnchor = entry.hasAnchor && Number.isFinite(entry.anchorTop) && Number.isFinite(entry.anchorBottom)
             const anchorTop = hasAnchor ? entry.anchorTop : entry.top
@@ -794,10 +843,10 @@
               rangeBottom: item.hasAnchor && !item.turn.placeholder ? item.anchorBottom : undefined,
             })
           }
-          if (derived.top && canPlace) {
+          if (derived.top && canPlace && band.useTop) {
             targets.set(derived.top.turn.id, { top: Math.round(topY), zone: 'top', turn: derived.top.turn })
           }
-          if (derived.bottom && canPlace) {
+          if (derived.bottom && canPlace && band.useBottom) {
             targets.set(derived.bottom.turn.id, { top: Math.round(bottomY), zone: 'bottom', turn: derived.bottom.turn })
           }
           return { targets, collapsedIds: middleLayout.collapsedIds }
@@ -1155,7 +1204,10 @@
             color: 'rgba(91, 117, 145, .76)',
             transform: 'scaleY(1)',
             transformOrigin: 'top center',
-            transition: 'opacity 160ms ease, top 140ms ease, height 140ms ease',
+            // The bracket is rigid with its card: the card moves on a WAAPI
+            // transform, so transitioning top/height made the line slide
+            // against the card it belongs to.
+            transition: 'opacity 160ms ease, transform 220ms cubic-bezier(.22,1,.36,1)',
           },
         },
           h('span', { key: 'line', style: { position: 'absolute', left: 0, top: 0, width: 1.5, height: '100%', background: 'currentColor', borderRadius: 1 } }),
@@ -1233,11 +1285,25 @@
         // Bottom-anchored: place it just above the lane bottom (the composer),
         // so a short viewport cannot push the pill into the header or the input.
         const statusBottom = Math.max(8, window.innerHeight - lane.bottom + 8)
+        // The pill used to start at the lane's right edge and grow into the
+        // chat flow, covering message text and swallowing its clicks. Keep it
+        // inside the same horizontal band as the cards instead.
+        const laneRight = Math.max(8, Number(geometry.current.left) || 8)
+        const laneLeft = Number(geometry.current.sidebarRight) > 0
+          ? Number(geometry.current.sidebarRight) + 2
+          : 8
+        const statusWidth = Math.max(56, laneRight - laneLeft)
         children.push(h('div', {
           key: 'status',
           style: {
             position: 'absolute',
-            left: Math.max(8, geometry.current.left || 8),
+            left: 'auto',
+            right: 'var(--mf-rail-right, ' + String(geometry.current.right || 0) + 'px)',
+            boxSizing: 'border-box',
+            maxWidth: statusWidth,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
             bottom: statusBottom,
             pointerEvents: railCardPointerEvents({ hidden, visible: true }),
             cursor: 'pointer',
@@ -1251,7 +1317,9 @@
           },
           onClick: () => setOpen(true),
           title: '点击打开完整逐轮面板',
-        }, sessionId ? '逐轮指纹：定位中…' : '逐轮指纹：已开启，等待会话…'))
+        }, compact
+          ? (sessionId ? '定位中…' : '等待会话…')
+          : (sessionId ? '逐轮指纹：定位中…' : '逐轮指纹：已开启，等待会话…')))
       }
       return h('div', {
         ref: railRef,
@@ -1271,7 +1339,8 @@
     class SlotBoundary extends React.Component {
       constructor(props) {
         super(props)
-        this.state = { failed: false }
+        this.state = { failed: false, attempt: 0 }
+        this.timer = 0
       }
 
       static getDerivedStateFromError() {
@@ -1282,6 +1351,21 @@
         const message = error && error.message ? error.message : String(error)
         lastFetchError = 'render: ' + message.slice(0, 300)
         railDebug = { ...railDebug, reason: 'render-error', error: message.slice(0, 300) }
+        // One transient render error used to blank the cards until the whole
+        // app was reloaded. Retry a bounded number of times instead, so a bad
+        // frame cannot kill the rail for the rest of the session.
+        const attempt = this.state.attempt + 1
+        if (attempt > 3) return
+        if (this.timer) window.clearTimeout(this.timer)
+        this.timer = window.setTimeout(() => {
+          this.timer = 0
+          this.setState({ failed: false, attempt })
+        }, 400 * attempt)
+      }
+
+      componentWillUnmount() {
+        if (this.timer) window.clearTimeout(this.timer)
+        this.timer = 0
       }
 
       render() {

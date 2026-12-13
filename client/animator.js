@@ -29,12 +29,29 @@
         if (!node) return false
         const state = this.states.get(node)
         if (!state || !ids.includes(state.id)) return false
+        this.states.delete(node)
         if (options.commit !== false) {
           try { state.animation.commitStyles?.() } catch { /* not rendered */ }
         }
+        // A cancelled animation never fires `onfinish`. An owner that only
+        // cleans up in onDone (the ejecting card) used to keep its node, its
+        // visual entry and its exit record forever, and the next React render
+        // painted that card back at its old slot. Notify on cancel as well.
+        try {
+          state.animation.onfinish = null
+          state.animation.oncancel = null
+        } catch { /* frozen animation object */ }
         try { state.animation.cancel() } catch { /* already gone */ }
-        this.states.delete(node)
+        this.settle(state, node, 'cancel')
         return true
+      }
+      /** Run an owner's onDone at most once, whatever ended the animation. */
+      settle(state, node, reason) {
+        if (!state || state.done) return
+        state.done = true
+        if (this.states.get(node) === state) this.states.delete(node)
+        if (typeof state.onDone !== 'function') return
+        try { state.onDone(reason) } catch { /* owner cleanup must not break the rail */ }
       }
       play(node, { id, key, frames, options, onDone }) {
         if (!node || typeof node.animate !== 'function') return null
@@ -52,12 +69,10 @@
         const lastFrame = frames[frames.length - 1]
         if (lastFrame && lastFrame.transform) node.style.transform = lastFrame.transform
         if (lastFrame && lastFrame.opacity !== undefined) node.style.opacity = lastFrame.opacity
-        const state = { id, key, animation, onDone }
+        const state = { id, key, animation, onDone, done: false }
         this.states.set(node, state)
-        animation.onfinish = () => {
-          if (this.states.get(node) === state) this.states.delete(node)
-          if (typeof onDone === 'function') onDone('finish')
-        }
+        animation.onfinish = () => this.settle(state, node, 'finish')
+        animation.oncancel = () => this.settle(state, node, 'cancel')
         return animation
       }
       /**

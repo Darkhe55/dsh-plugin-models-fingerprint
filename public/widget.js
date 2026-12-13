@@ -3,7 +3,7 @@
   if (window.__dshModelFingerprintWidget) return
   window.__dshModelFingerprintWidget = true
 
-  function apiBase() {
+  function absoluteApiBase() {
     try {
       var injected = String(window.__dshModelFingerprintApiBase || '').replace(/\/+$/, '')
       if (injected) return injected
@@ -11,9 +11,44 @@
       return transport && typeof transport.streamBaseUrl === 'string' ? transport.streamBaseUrl.replace(/\/+$/, '') : ''
     } catch (err) { return '' }
   }
+  function appOrigin() {
+    try {
+      var protocol = String(window.location && window.location.protocol || '')
+      return Boolean(protocol) && protocol !== 'http:' && protocol !== 'https:'
+    } catch (err) { return true }
+  }
+  var apiMode = ''
+  function apiBase() {
+    if (apiMode === 'relative') return ''
+    if (apiMode === 'absolute') return absoluteApiBase()
+    return appOrigin() ? '' : absoluteApiBase()
+  }
   function apiUrl(path) { return apiBase() + path }
-  var API = apiUrl('/model-fingerprint/api/status?limit=20')
-  var PANEL = apiUrl('/model-fingerprint')
+  function mfFetch(path, init) {
+    var absolute = absoluteApiBase()
+    var preferred = apiBase()
+    function request(base) { return fetch(base + path, init) }
+    return request(preferred).then(function (response) {
+      if (!apiMode) {
+        if (preferred === '' && absolute && (response.status === 404 || response.status === 405)) {
+          apiMode = 'absolute'
+          return request(absolute)
+        }
+        if (preferred !== '' && (response.status === 401 || response.status === 403 || response.status === 503)) {
+          apiMode = 'relative'
+          return request('')
+        }
+        apiMode = preferred === '' ? 'relative' : 'absolute'
+      }
+      return response
+    }, function (error) {
+      if (apiMode || !absolute) throw error
+      apiMode = preferred === '' ? 'absolute' : 'relative'
+      return request(apiMode === 'absolute' ? absolute : '')
+    })
+  }
+  var API_PATH = '/model-fingerprint/api/status?limit=20'
+  var PANEL_PATH = '/model-fingerprint'
   var failures = 0
   var timer = null
   var composerTimer = null
@@ -28,6 +63,7 @@
   var railLoading = false
   var railFrame = null
   var panelOpen = false
+  var tornDown = false
 
   function el(tag, cls, text) {
     var node = document.createElement(tag)
@@ -141,6 +177,7 @@
   }
 
   function renderBadge() {
+    if (tornDown) return
     var host = ensureRoot()
     host.replaceChildren()
     var badge = el('div', 'mf-badge')
@@ -194,7 +231,7 @@
     titles.appendChild(el('span', '', '每次会话每一轮单独检测 · 对比上一轮'))
     var actions = el('div', 'mf-full-actions')
     var open = el('button', 'mf-action', '新标签打开')
-    open.addEventListener('click', function () { window.open(PANEL, '_blank', 'noopener') })
+    open.addEventListener('click', function () { window.open(apiUrl(PANEL_PATH), '_blank', 'noopener') })
     var close = el('button', 'mf-x', '×')
     close.title = '关闭'
     close.addEventListener('click', closeFullPanel)
@@ -367,11 +404,7 @@
 
   function watchComposer() {
     if (window.__dshModelFingerprintNative) {
-      window.removeEventListener('scroll', onWidgetScroll, true)
-      if (timer) { clearInterval(timer); timer = null }
-      if (composerTimer) { clearInterval(composerTimer); composerTimer = null }
-      if (dockObserver) { dockObserver.disconnect(); dockObserver = null }
-      removeFallbackDock()
+      teardownForNative()
       return
     }
     injectDockFallback()
@@ -404,6 +437,7 @@
   }
 
   function ensureRailLayer() {
+    if (tornDown) return null
     if (railLayer && document.documentElement.contains(railLayer)) return railLayer
     railLayer = el('div', 'mf-rail-layer')
     document.body.appendChild(railLayer)
@@ -428,7 +462,7 @@
   }
 
   function scheduleRail() {
-    if (window.__dshModelFingerprintNativeRail) return
+    if (tornDown || window.__dshModelFingerprintNativeRail) return
     if (railFrame) return
     railFrame = window.requestAnimationFrame(function () {
       railFrame = null
@@ -437,11 +471,12 @@
   }
 
   function renderRail() {
-    var layer = ensureRailLayer()
     if (window.__dshModelFingerprintNativeRail) {
-      layer.style.display = 'none'
+      teardownForNative()
       return
     }
+    var layer = ensureRailLayer()
+    if (!layer) return
     if (!railOn || full || panelOpen || document.hidden) {
       layer.style.display = 'none'
       return
@@ -573,14 +608,14 @@
   }
 
   function loadRail() {
-    if (!railOn) return
+    if (tornDown || !railOn) return
     if (!railSessionId) {
       if (data && data.latest && data.latest.session && data.latest.session.id) railSessionId = data.latest.session.id
       if (!railSessionId) return
     }
     if (railLoading) return
     railLoading = true
-    fetch(apiUrl('/model-fingerprint/api/session?id=' + encodeURIComponent(railSessionId) + '&limit=200'), { cache: 'no-store' })
+    mfFetch('/model-fingerprint/api/session?id=' + encodeURIComponent(railSessionId) + '&limit=200', { cache: 'no-store' })
       .then(function (response) {
         if (!response.ok) throw new Error('HTTP ' + response.status)
         return response.json()
@@ -612,7 +647,8 @@
   }
 
   function load() {
-    return fetch(API, { cache: 'no-store' }).then(function (response) {
+    if (tornDown) return Promise.resolve()
+    return mfFetch(API_PATH, { cache: 'no-store' }).then(function (response) {
       if (!response.ok) throw new Error('HTTP ' + response.status)
       return response.json()
     }).then(function (value) {
@@ -630,9 +666,37 @@
     })
   }
 
+  function onWidgetScroll() {
+    if (window.__dshModelFingerprintNativeRail) return
+    scheduleRail()
+  }
+
+  // The native client can apply after this fallback already started, and its
+  // rail then owns the cards. This script has to give up every surface it owns:
+  // scheduleRail refuses to run once the native rail exists, so an already
+  // rendered fallback layer would keep its last cards on screen (over the
+  // native ones, and still hit-testable) and the badge would stay pinned over
+  // the app. `onWidgetScroll` also used to live inside start(), so the
+  // teardown below threw a ReferenceError before it reached a single line.
+  function teardownForNative() {
+    if (tornDown) return
+    tornDown = true
+    window.removeEventListener('scroll', onWidgetScroll, true)
+    window.removeEventListener('resize', scheduleRail)
+    if (timer) { clearInterval(timer); timer = null }
+    if (composerTimer) { clearInterval(composerTimer); composerTimer = null }
+    if (dockObserver) { dockObserver.disconnect(); dockObserver = null }
+    if (railFrame) { window.cancelAnimationFrame(railFrame); railFrame = null }
+    removeFallbackDock()
+    if (railLayer && railLayer.parentNode) railLayer.parentNode.removeChild(railLayer)
+    railLayer = null
+    if (root && root.parentNode) root.parentNode.removeChild(root)
+    root = null
+  }
+
   function start() {
     if (!document.body) { setTimeout(start, 100); return }
-    if (window.__dshModelFingerprintNative) { removeFallbackDock(); return }
+    if (window.__dshModelFingerprintNative) { teardownForNative(); return }
     style()
     try { railOn = window.localStorage.getItem('dsh.mf.rail') === '1' } catch (err) { /* private mode */ }
     if (window.__dshModelFingerprintRailState) {
@@ -646,9 +710,9 @@
     renderBadge()
     watchComposer()
     window.addEventListener('dsh-mf-rail', function (event) {
+      if (window.__dshModelFingerprintNative) { teardownForNative(); return }
       railOn = Boolean(event.detail && event.detail.on)
       if (event.detail && event.detail.sessionId) railSessionId = event.detail.sessionId
-      if (window.__dshModelFingerprintNative) removeFallbackDock()
       if (railOn) loadRail()
       scheduleRail()
     })
@@ -663,10 +727,6 @@
       panelOpen = Boolean(event.detail && event.detail.open)
       scheduleRail()
     })
-    function onWidgetScroll() {
-      if (window.__dshModelFingerprintNativeRail) return
-      scheduleRail()
-    }
     window.addEventListener('scroll', onWidgetScroll, true)
     window.addEventListener('resize', scheduleRail)
     load()

@@ -1015,7 +1015,7 @@ export function apply(ctx) {
     let origin = ''
     try { origin = ctx.webServer.getOrigin() } catch { /* listen not ready */ }
     const base = origin ? origin.replace(/\/+$/, '') : ''
-    const widgetSource = (base || '') + '/model-fingerprint/widget.js'
+    const widgetSource = '/model-fingerprint/widget.js'
     const tokenTag = `<script>window.__dshModelFingerprintToken=${JSON.stringify(currentToken())}</script>`
     let source = String(htmlSource || '')
     if (!source.includes('__dshModelFingerprintToken=')) {

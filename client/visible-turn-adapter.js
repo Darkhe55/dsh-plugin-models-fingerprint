@@ -80,6 +80,9 @@
         const candidates = [...document.querySelectorAll('[data-slot="conversation.chat.flow"], [data-chat-flow]')]
         const usable = (node) => {
           if (!node || !node.getBoundingClientRect) return false
+          // The official Chat also puts `data-chat-flow` on a process group's
+          // content box. That is an inner list, never the conversation flow.
+          if (node.hasAttribute && node.hasAttribute('data-step-process-content')) return false
           const box = node.getBoundingClientRect()
           if (box.width < 320 || box.height < 120) return false
           if (node.closest('aside, nav, [data-slot*="sidebar"], [class*="sidebar"], [class*="workspace"]')) return false
@@ -117,17 +120,29 @@
         let clipTop = 0
         let clipBottom = window.innerHeight
         let scrollContainer = null
-        let container = flow.parentElement
-        while (container && container !== document.body) {
-          const style = window.getComputedStyle(container)
-          const box = container.getBoundingClientRect()
-          if (/(auto|scroll)/.test(style.overflowY) && box.height > 180) {
-            clipTop = Math.max(0, box.top)
-            clipBottom = Math.min(window.innerHeight, box.bottom)
-            scrollContainer = container
-            break
+        // The official Chat viewport binds its scrollport through
+        // `[data-conversation-scroll]`. Walking ancestors for `overflow-y` can
+        // stop on a process body, which scrolls on its own and is not the
+        // reading viewport.
+        const officialScroller = flow.closest ? flow.closest('[data-conversation-scroll]') : null
+        if (officialScroller) {
+          const box = officialScroller.getBoundingClientRect()
+          clipTop = Math.max(0, box.top)
+          clipBottom = Math.min(window.innerHeight, box.bottom)
+          scrollContainer = officialScroller
+        } else {
+          let container = flow.parentElement
+          while (container && container !== document.body) {
+            const style = window.getComputedStyle(container)
+            const box = container.getBoundingClientRect()
+            if (/(auto|scroll)/.test(style.overflowY) && box.height > 180) {
+              clipTop = Math.max(0, box.top)
+              clipBottom = Math.min(window.innerHeight, box.bottom)
+              scrollContainer = container
+              break
+            }
+            container = container.parentElement
           }
-          container = container.parentElement
         }
         if (clipBottom - clipTop < 120) {
           clipTop = Math.max(0, flowRect.top)
@@ -197,8 +212,30 @@
             break
           }
           if (!node.getClientRects || !node.getClientRects().length) continue
-          const rect = node.getBoundingClientRect()
+          // The official Chat marks a member of a collapsed Turn process with
+          // `data-turn-process-hidden` and hides rows with the `hidden`
+          // attribute; neither may contribute geometry.
+          if (node.hasAttribute && node.hasAttribute('data-turn-process-hidden')) continue
+          if (node.closest && node.closest('[hidden]')) continue
+          let rect = node.getBoundingClientRect()
           if (!rect || !rect.height) continue
+          // A reply inside a capped process body keeps its layout box while the
+          // body clips it. The bracket must describe what is on screen.
+          const processBody = node.closest ? node.closest('[data-step-process-body]') : null
+          if (processBody && processBody !== node) {
+            const bodyBox = processBody.getBoundingClientRect()
+            const visibleTop = Math.max(rect.top, bodyBox.top)
+            const visibleBottom = Math.min(rect.bottom, bodyBox.bottom)
+            if (visibleBottom <= visibleTop) continue
+            rect = {
+              top: visibleTop,
+              bottom: visibleBottom,
+              height: visibleBottom - visibleTop,
+              left: rect.left,
+              right: rect.right,
+              width: rect.width,
+            }
+          }
           const kind = String(node.getAttribute('data-chat-flow-kind') || '').toLowerCase()
           const processRoot = node.closest ? node.closest('[data-chat-flow-kind="turn-process"], [data-step-process]') : null
           const groupPart = node.getAttribute('data-chat-group-part') || null
