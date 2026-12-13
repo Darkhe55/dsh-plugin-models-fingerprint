@@ -31,7 +31,7 @@
           ),
         ),
         h('iframe', {
-          src: apiUrl('/model-fingerprint?embed=1&tab=turns'),
+          src: '/model-fingerprint?embed=1&tab=turns',
           style: styles.frame,
           title: '逐轮模型指纹检测',
         }),

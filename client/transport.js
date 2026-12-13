@@ -7,54 +7,26 @@
       } catch { return '' }
     }
     /**
-     * The Desktop shell serves the page from `dsh-app://app` and forwards that
-     * origin's requests to the authenticated Host with its private cookie. An
-     * absolute `http://127.0.0.1:port` call made from that page carries no
-     * cookie, so DSH 0.3 refuses it with 401 and the rail stays "loading".
-     * An app-origin page must therefore keep plugin URLs relative.
+     * DSH 0.3 Desktop serves the renderer from `dsh-app://app` and forwards
+     * that origin's requests to the authenticated Host with its private
+     * cookie. A relative URL stays same-origin (or traverses that forwarder);
+     * an absolute `http://127.0.0.1:port` URL from the page is cross-site, and
+     * Connection's source check rejects it with 403 "forbidden" before the
+     * route handler runs. Keep every page and fetch URL relative; the absolute
+     * base is only a last resort for a shell that does not forward its own
+     * origin.
      */
-    const appOrigin = () => {
-      try {
-        const protocol = String(window.location && window.location.protocol || '')
-        return Boolean(protocol) && protocol !== 'http:' && protocol !== 'https:'
-      } catch { return true }
-    }
-    let apiMode = ''
-    const apiBase = () => {
-      if (apiMode === 'relative') return ''
-      if (apiMode === 'absolute') return absoluteApiBase()
-      return appOrigin() ? '' : absoluteApiBase()
-    }
-    const apiUrl = (path) => apiBase() + path
-    /**
-     * Fetch a plugin route, falling back to the other addressing mode once if
-     * the preferred one is refused. 0.3 Desktop needs relative requests; older
-     * shells and plain browsers reach the Host directly.
-     */
-    const mfFetch = async (path, init) => {
+    let legacyAbsolute = false
+    const apiBase = () => (legacyAbsolute ? absoluteApiBase() : '')
+    const apiUrl = (path) => path
+    const mfFetch = (path, init) => {
       const absolute = absoluteApiBase()
-      const preferred = apiBase()
-      const request = (base) => fetch(base + path, init)
-      let response
-      try {
-        response = await request(preferred)
-      } catch (error) {
-        if (apiMode || !absolute) throw error
-        apiMode = preferred === '' ? 'absolute' : 'relative'
-        return request(apiMode === 'absolute' ? absolute : '')
-      }
-      if (!apiMode) {
-        if (preferred === '' && absolute && (response.status === 404 || response.status === 405)) {
-          // An older shell that does not forward app-origin routes.
-          apiMode = 'absolute'
-          return request(absolute)
+      if (legacyAbsolute && absolute) return fetch(absolute + path, init)
+      return fetch(path, init).then((response) => {
+        if (!legacyAbsolute && absolute && (response.status === 404 || response.status === 405)) {
+          legacyAbsolute = true
+          return fetch(absolute + path, init)
         }
-        if (preferred !== '' && (response.status === 401 || response.status === 403 || response.status === 503)) {
-          // A 0.3 Desktop page whose absolute call bypassed the cookie bridge.
-          apiMode = 'relative'
-          return request('')
-        }
-        apiMode = preferred === '' ? 'relative' : 'absolute'
-      }
-      return response
+        return response
+      })
     }

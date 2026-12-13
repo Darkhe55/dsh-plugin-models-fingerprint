@@ -20,7 +20,7 @@
 从 npm 安装：
 
 ```powershell
-dsh plugin --profile desktop add dsh-plugin-model-fingerprint@0.3.0
+dsh plugin --profile desktop add dsh-plugin-model-fingerprint@0.3.1
 ```
 
 或安装本地目录：

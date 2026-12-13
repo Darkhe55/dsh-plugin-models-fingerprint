@@ -20,7 +20,7 @@ Fingerprints are **evidence**, not proof of model identity. This plugin does not
 Install from npm:
 
 ```powershell
-dsh plugin --profile desktop add dsh-plugin-model-fingerprint@0.3.0
+dsh plugin --profile desktop add dsh-plugin-model-fingerprint@0.3.1
 ```
 
 Or install a local checkout:

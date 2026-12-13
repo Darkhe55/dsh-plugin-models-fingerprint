@@ -11,40 +11,22 @@
       return transport && typeof transport.streamBaseUrl === 'string' ? transport.streamBaseUrl.replace(/\/+$/, '') : ''
     } catch (err) { return '' }
   }
-  function appOrigin() {
-    try {
-      var protocol = String(window.location && window.location.protocol || '')
-      return Boolean(protocol) && protocol !== 'http:' && protocol !== 'https:'
-    } catch (err) { return true }
-  }
-  var apiMode = ''
-  function apiBase() {
-    if (apiMode === 'relative') return ''
-    if (apiMode === 'absolute') return absoluteApiBase()
-    return appOrigin() ? '' : absoluteApiBase()
-  }
-  function apiUrl(path) { return apiBase() + path }
+  // Keep every page and fetch URL relative: DSH 0.3 Desktop forwards
+  // dsh-app://app requests to the authenticated Host, while an absolute
+  // http://127.0.0.1:port URL from the page is cross-site and rejected with
+  // 403 before the route handler runs.
+  var legacyAbsolute = false
+  function apiBase() { return legacyAbsolute ? absoluteApiBase() : '' }
+  function apiUrl(path) { return path }
   function mfFetch(path, init) {
     var absolute = absoluteApiBase()
-    var preferred = apiBase()
-    function request(base) { return fetch(base + path, init) }
-    return request(preferred).then(function (response) {
-      if (!apiMode) {
-        if (preferred === '' && absolute && (response.status === 404 || response.status === 405)) {
-          apiMode = 'absolute'
-          return request(absolute)
-        }
-        if (preferred !== '' && (response.status === 401 || response.status === 403 || response.status === 503)) {
-          apiMode = 'relative'
-          return request('')
-        }
-        apiMode = preferred === '' ? 'relative' : 'absolute'
+    if (legacyAbsolute && absolute) return fetch(absolute + path, init)
+    return fetch(path, init).then(function (response) {
+      if (!legacyAbsolute && absolute && (response.status === 404 || response.status === 405)) {
+        legacyAbsolute = true
+        return fetch(absolute + path, init)
       }
       return response
-    }, function (error) {
-      if (apiMode || !absolute) throw error
-      apiMode = preferred === '' ? 'absolute' : 'relative'
-      return request(apiMode === 'absolute' ? absolute : '')
     })
   }
   var API_PATH = '/model-fingerprint/api/status?limit=20'

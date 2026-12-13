@@ -517,6 +517,9 @@ export function apply(ctx) {
     disposers.push(ctx.webServer.register({
       kind: 'exact',
       path: ROUTE + pathName,
+      // Protected page and data routes: DSH 0.3 defaults to `required`; state
+      // it explicitly so the admission policy is part of the route contract.
+      auth: 'required',
       handler: (req, res) => {
         const cors = corsHeaders(req)
         if (cors) for (const [name, value] of Object.entries(cors)) res.setHeader(name, value)
